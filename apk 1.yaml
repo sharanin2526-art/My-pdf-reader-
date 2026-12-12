@@ -1,0 +1,215 @@
+name: Build APK
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
+      - name: Create Android project
+        run: |
+          M=app/src/main; J=$M/java/com/mypdf/reader
+          mkdir -p $J $M/assets $M/res/drawable
+          npm pack pdfjs-dist@3.11.174 && tar xzf pdfjs-dist-3.11.174.tgz
+          cp package/legacy/build/pdf.min.js package/legacy/build/pdf.worker.min.js $M/assets/
+          cp package/LICENSE $M/assets/pdfjs-LICENSE.txt
+          for p in mammoth@1.11.0:mammoth.browser.min.js pdf-lib@1.17.1:dist/pdf-lib.min.js; do
+            rm -rf package; f=$(npm pack ${p%:*}); tar xzf $f; cp package/${p#*:} $M/assets/; done
+          for n in lobster pacifico dancing-script great-vibes sacramento satisfy caveat indie-flower shadows-into-light kalam permanent-marker bangers anton bebas-neue oswald lilita-one righteous comfortaa pangolin playfair-display libre-bodoni aleo merriweather abril-fatface courgette monoton press-start-2p; do
+            rm -rf package; f=$(npm pack @fontsource/$n@5.0) && tar xzf $f && cp package/files/$n-latin-400-normal.woff2 $M/assets/$n.woff2 && cp package/LICENSE $M/assets/$n-LICENSE.txt || echo "font skipped $n"; done
+          get() { rm -rf package; f=$(npm pack $1) && tar xzf $f; }
+          get tesseract.js@5.1.1; cp package/dist/tesseract.min.js package/dist/worker.min.js $M/assets/
+          get tesseract.js-core@5.1.1; cp package/tesseract-core-lstm.wasm.js package/tesseract-core-simd-lstm.wasm.js $M/assets/
+          for l in eng tam; do get @tesseract.js-data/$l@1.0.0; cp package/4.0.0_best_int/$l.traineddata.gz $M/assets/$l.traineddata.gzx; done
+          curl -fsSL https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js -o $M/assets/xlsx.full.min.js
+
+          cat > native.html <<'EOF'
+          <script>
+          const B=window.Android, get=async u=>{const r=await fetch(u);if(!r.ok)throw 0;return r.blob();};
+          function scan(){
+            if(!B.allowed())return;
+            const list=JSON.parse(B.list()), seen=new Set(list.map(f=>f.name+'|'+f.size));
+            for(const k in docs) if(docs[k].path&&!seen.has(k)) delete docs[k];
+            list.forEach(f=>{const id=f.name+'|'+f.size;(docs[id]||(docs[id]={id,name:f.name,size:f.size,pages:'?',last:1,bm:[],t:0})).path=f.path;});
+            saveDocs();renderHome();
+          }
+          const saved=openSaved;
+          openSaved=async id=>{const d=docs[id];if(!d.path)return saved(id);
+            try{openFile(new File([await get('/file?p='+encodeURIComponent(d.path))],d.name,{type:'application/pdf'}),true);}catch(e){toast('Could not read this file.');}};
+          async function loadIncoming(){const n=B.incoming();if(n)openFile(new File([await get('/incoming')],n,{type:'application/pdf'}),true);}
+          shareFile=downloadFile=()=>toast('Not available in this version.');
+          const oldSettings=settingsSheet;
+          settingsSheet=()=>{oldSettings();$('sheetBody').prepend(row('Allow file access',()=>B.ask()),row('Refresh file list',()=>{scan();closeSheet();}));};
+          $('settingsBtn').onclick=settingsSheet;
+          scan();loadIncoming();
+          if(!B.allowed()&&confirm('To list your PDFs, this app needs file access. Allow now?'))B.ask();
+          </script>
+          EOF
+          python3 - <<'EOF'
+          h=open('index.html',encoding='utf-8').read()
+          h=h.replace('https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/','')
+          for u in ('npm/mammoth@1.11.0/','npm/pdf-lib@1.17.1/dist/'): h=h.replace('https://cdn.jsdelivr.net/'+u,'')
+          h=h.replace('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/','')
+          h=h.replace('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js','tesseract.min.js')
+          h=h.replace('<meta charset="UTF-8">','<meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src \'self\' \'unsafe-inline\' data: blob:">')
+          i=h.rindex('</body>')
+          open('app/src/main/assets/index.html','w',encoding='utf-8').write(h[:i]+open('native.html').read()+h[i:])
+          EOF
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.mypdf.reader'
+            compileSdk 34
+            defaultConfig { applicationId 'com.mypdf.reader'; minSdk 21; targetSdk 34; versionCode 1; versionName '1.SH.261' }
+          }
+          EOF
+          python3 -c "import re,base64;h=open('index.html',encoding='utf-8').read();open('app/src/main/res/drawable/icon.png','wb').write(base64.b64decode(re.search(r'id=.applogo.[^>]*base64,([A-Za-z0-9+/=]+)',h).group(1)))"
+          cat > $M/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
+            <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>
+            <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>
+            <application android:label="My PDF Reader" android:icon="@drawable/icon" android:allowBackup="false"
+                android:requestLegacyExternalStorage="true" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask"
+                  android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+                <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/>
+                  <data android:scheme="content" android:mimeType="application/pdf"/>
+                  <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document"/>
+                  <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/>
+                  <data android:mimeType="text/plain"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > $J/MainActivity.java <<'EOF'
+          package com.mypdf.reader;
+          import android.app.Activity; import android.content.*; import android.net.Uri; import android.os.*;
+          import android.webkit.*; import java.io.*; import java.util.*; import org.json.*;
+
+          public class MainActivity extends Activity {
+            WebView web; ValueCallback<Uri[]> chooser; Uri incoming;
+            final Set<String> found = Collections.synchronizedSet(new HashSet<String>());
+
+            protected void onCreate(Bundle b) {
+              super.onCreate(b); take(getIntent());
+              web = new WebView(this); setContentView(web);
+              WebSettings s = web.getSettings(); s.setJavaScriptEnabled(true); s.setDomStorageEnabled(true);
+              s.setAllowFileAccess(false); s.setAllowContentAccess(false);
+              web.addJavascriptInterface(this, "Android");
+              web.setWebChromeClient(new WebChromeClient() {
+                public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> c, FileChooserParams p) {
+                  if (chooser != null) chooser.onReceiveValue(null);
+                  chooser = c; Intent i = p.createIntent();
+                  if (p.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                  startActivityForResult(i, 1); return true;
+                }
+              });
+              web.setWebViewClient(new WebViewClient() {
+                public boolean shouldOverrideUrlLoading(WebView v, String u) { return true; }
+                public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                  Uri u = r.getUrl();
+                  if (!"app.local".equals(u.getHost())) return null;
+                  try {
+                    String p = u.getPath();
+                    if (p.equals("/file")) {
+                      String f = u.getQueryParameter("p");
+                      if (!found.contains(f)) throw new IOException();
+                      return reply("application/pdf", new FileInputStream(f));
+                    }
+                    if (p.equals("/incoming")) return reply("application/pdf", getContentResolver().openInputStream(incoming));
+                    String name = p.substring(1);
+                    if (name.endsWith(".gz")) name += "x";
+                    return reply(name.endsWith(".js") ? "text/javascript" : "text/html", getAssets().open(name));
+                  } catch (Exception e) { return reply("text/plain", null); }
+                }
+              });
+              web.loadUrl("https://app.local/index.html");
+            }
+            WebResourceResponse reply(String type, InputStream in) {
+              WebResourceResponse r = new WebResourceResponse(type, "UTF-8", in);
+              if (in == null) r.setStatusCodeAndReasonPhrase(404, "Not found");
+              return r;
+            }
+            void take(Intent i) {
+              Uri u = i.getData();
+              incoming = u != null && "content".equals(u.getScheme()) ? u : null;
+            }
+            protected void onNewIntent(Intent i) { take(i); web.evaluateJavascript("loadIncoming()", null); }
+            @JavascriptInterface public String incoming() {
+              if (incoming == null) return "";
+              try (android.database.Cursor c = getContentResolver().query(incoming, new String[]{"_display_name"}, null, null, null)) {
+                if (c != null && c.moveToFirst()) return c.getString(0);
+              } catch (Exception e) {}
+              return "Document.pdf";
+            }
+            @JavascriptInterface public boolean allowed() {
+              if (Build.VERSION.SDK_INT >= 30) return Environment.isExternalStorageManager();
+              if (Build.VERSION.SDK_INT >= 23) return checkSelfPermission("android.permission.READ_EXTERNAL_STORAGE") == 0;
+              return true;
+            }
+            @JavascriptInterface public void ask() {
+              if (Build.VERSION.SDK_INT >= 30)
+                startActivity(new Intent("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION", Uri.parse("package:" + getPackageName())));
+              else if (Build.VERSION.SDK_INT >= 23) requestPermissions(new String[]{"android.permission.READ_EXTERNAL_STORAGE", "android.permission.WRITE_EXTERNAL_STORAGE"}, 2);
+            }
+            byte[] pending;
+            @JavascriptInterface public void save(String name, String data) {
+              pending = android.util.Base64.decode(data, 0);
+              startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(name.endsWith(".png") ? "image/png" : "application/pdf").putExtra(Intent.EXTRA_TITLE, name), 3);
+            }
+            @JavascriptInterface public boolean remove(String path) {
+              if (!found.contains(path)) return false;
+              if (Build.VERSION.SDK_INT >= 23 && Build.VERSION.SDK_INT < 30 && checkSelfPermission("android.permission.WRITE_EXTERNAL_STORAGE") != 0) { ask(); return false; }
+              return new File(path).delete();
+            }
+            @JavascriptInterface public String list() {
+              JSONArray out = new JSONArray(); walk(Environment.getExternalStorageDirectory(), 0, out); return out.toString();
+            }
+            void walk(File dir, int depth, JSONArray out) {
+              File[] all = dir.listFiles();
+              if (all == null || depth > 8) return;
+              for (File f : all) {
+                if (f.isDirectory()) { if (!f.getName().startsWith(".")) walk(f, depth + 1, out); }
+                else if (f.getName().toLowerCase().matches(".*\\.(pdf|docx|xlsx|xls|csv|txt)") && f.length() > 0) {
+                  found.add(f.getPath());
+                  try { out.put(new JSONObject().put("name", f.getName()).put("size", f.length()).put("path", f.getPath())); } catch (JSONException e) {}
+                }
+              }
+            }
+            protected void onActivityResult(int req, int res, Intent d) {
+              if (req == 3 && res == RESULT_OK && d != null && pending != null) {
+                try (OutputStream o = getContentResolver().openOutputStream(d.getData())) { o.write(pending); } catch (Exception e) {}
+                pending = null;
+              }
+              if (req != 1 || chooser == null) return;
+              Uri[] uris = WebChromeClient.FileChooserParams.parseResult(res, d);
+              if (res == RESULT_OK && d != null && d.getClipData() != null) {
+                uris = new Uri[d.getClipData().getItemCount()];
+                for (int i = 0; i < uris.length; i++) uris[i] = d.getClipData().getItemAt(i).getUri();
+              }
+              chooser.onReceiveValue(uris); chooser = null;
+            }
+            public void onRequestPermissionsResult(int r, String[] p, int[] g) { web.evaluateJavascript("scan()", null); }
+            public void onBackPressed() {
+              web.evaluateJavascript("appBack()", new ValueCallback<String>() { public void onReceiveValue(String r) { if (!"true".equals(r)) finish(); } });
+            }
+            protected void onResume() { super.onResume(); web.evaluateJavascript("window.scan && scan()", null); }
+          }
+          EOF
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with: { name: MyPDFReader, path: app/build/outputs/apk/debug/app-debug.apk }
